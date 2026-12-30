@@ -1,6 +1,6 @@
 const ALLOWED_ORIGINS = [
   "https://tandatangansuratpesanan.pages.dev",
-  "https://guardianoperation.allaplikasi.com"
+  "https://tandatangansuratpesanan.allaplikasi.com"
 ];
 
 const GUID_REGEX =
