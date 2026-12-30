@@ -1,18 +1,36 @@
-const ALLOWED_ORIGIN = "https://tandatangansuratpesanan.pages.dev";
+const ALLOWED_ORIGINS = [
+  "https://tandatangansuratpesanan.pages.dev",
+  "https://guardianoperation.allaplikasi.com"
+];
 
 const GUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Harus sama persis dengan RESERVATION_MARKER di signature.js.
+const RESERVATION_MARKER = "9999-12-31T23:59:59.999Z";
+
+// Header CORS hanya boleh berisi satu origin: pantulkan origin yang diizinkan.
+function corsHeaders(request) {
+  const headers = {
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Vary": "Origin"
+  };
+
+  const origin = request.headers.get("Origin");
+  if (ALLOWED_ORIGINS.includes(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+
+  return headers;
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-      "Vary": "Origin"
+      "Cache-Control": "no-store"
     }
   });
 }
@@ -37,21 +55,28 @@ function parseDbTime(value) {
   return Date.parse(text);
 }
 
-export async function onRequestOptions() {
+export async function onRequestOptions({ request }) {
   return new Response(null, {
     status: 204,
     headers: {
-      "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-      "Access-Control-Max-Age": "86400",
-      "Vary": "Origin"
+      ...corsHeaders(request),
+      "Access-Control-Max-Age": "86400"
     }
   });
 }
 
-export async function onRequestPost({ request, env }) {
-  if (request.headers.get("Origin") !== ALLOWED_ORIGIN) {
+export async function onRequestPost(context) {
+  const response = await handlePost(context);
+
+  for (const [key, value] of Object.entries(corsHeaders(context.request))) {
+    response.headers.set(key, value);
+  }
+
+  return response;
+}
+
+async function handlePost({ request, env }) {
+  if (!ALLOWED_ORIGINS.includes(request.headers.get("Origin"))) {
     return json({ success: false, message: "Origin tidak diizinkan." }, 403);
   }
 
@@ -85,18 +110,23 @@ export async function onRequestPost({ request, env }) {
     }
 
     const now = Date.now();
+    const expiresAtMs = parseDbTime(token.expires_at);
 
-    // Pengiriman sedang diproses, atau hasilnya belum dapat dipastikan.
-    // Dibedakan dari USED agar user tidak mengira link bisa dipakai lagi.
-    if (token.status === "SENDING") {
-      return json({
-        success: false,
-        message: "Pengiriman tanda tangan sedang diproses atau menunggu pengecekan administrator."
-      }, 409);
+    if (!Number.isFinite(expiresAtMs) || now >= expiresAtMs) {
+      return json({ success: false, message: "Link sudah kedaluwarsa." }, 410);
     }
 
     if (token.status !== "ACTIVE") {
       return json({ success: false, message: "Link sudah digunakan atau tidak aktif." }, 410);
+    }
+
+    // Pengiriman sedang diproses, atau hasilnya belum dapat dipastikan.
+    if (token.locked_until === RESERVATION_MARKER) {
+      return json({
+        success: false,
+        uncertain: true,
+        message: "Pengiriman tanda tangan sedang diproses atau menunggu pengecekan administrator."
+      }, 409);
     }
 
     if (token.locked_until && parseDbTime(token.locked_until) > now) {
@@ -104,12 +134,6 @@ export async function onRequestPost({ request, env }) {
         success: false,
         message: "Link sedang dikunci sementara. Silakan coba lagi nanti atau hubungi administrator."
       }, 429);
-    }
-
-    const expiresAtMs = parseDbTime(token.expires_at);
-
-    if (!Number.isFinite(expiresAtMs) || now >= expiresAtMs) {
-      return json({ success: false, message: "Link sudah kedaluwarsa." }, 410);
     }
 
     return json({
